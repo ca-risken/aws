@@ -15,6 +15,7 @@ ignorePlugin:
   - CodeStar/codestarValidRepoProviders
   - Elastic Transcoder/pipelineDataEncrypted
   - Elastic Transcoder/jobOutputsEncrypted
+  - KMS/kmsDefaultKeyUsage
 specificPluginSetting:
   ACM/acmCertificateExpiry:
     score: 6

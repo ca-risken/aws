@@ -16,12 +16,7 @@ RUN apk add --no-cache ca-certificates tzdata git \
 WORKDIR /opt/cloudsploit
 # CloudSploitではyarn.lockがないためコピーする（動作確認済みのバージョンを使用）
 COPY dockers/cloudsploit/yarn.lock /opt/cloudsploit/
-COPY dockers/cloudsploit/patches/ /tmp/cloudsploit-patches/
-COPY dockers/cloudsploit/test/ /tmp/cloudsploit-test/
-RUN git apply --unidiff-zero --check /tmp/cloudsploit-patches/*.patch \
-  && git apply --unidiff-zero /tmp/cloudsploit-patches/*.patch \
-  && yarn install --frozen-lockfile \
-  && node /tmp/cloudsploit-test/kms-default-key-usage.js \
+RUN yarn install --frozen-lockfile \
   && chmod +x index.js
 
 FROM public.ecr.aws/risken/base/risken-base:v0.0.1 AS risken-base
