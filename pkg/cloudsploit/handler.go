@@ -41,10 +41,6 @@ func NewSqsHandler(
 		l.Errorf(context.Background(), "Failed to load cloudsploit setting. error: %v", err)
 		return nil, err
 	}
-	setting.IgnorePlugin = append(setting.IgnorePlugin,
-		"Elastic Transcoder/pipelineDataEncrypted",
-		"Elastic Transcoder/jobOutputsEncrypted",
-	)
 	return &SqsHandler{
 		findingClient:      fc,
 		alertClient:        ac,

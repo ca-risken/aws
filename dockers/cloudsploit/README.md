@@ -25,7 +25,8 @@ ls yarn.lock
 
 ## 提供終了サービスの除外
 
-Elastic Transcoder専用の`pipelineDataEncrypted`と`jobOutputsEncrypted`は、AWSサービス側で設定ファイルの内容にかかわらず実行対象から除外します。
+Elastic Transcoder専用の`pipelineDataEncrypted`と`jobOutputsEncrypted`は、既存の`ignorePlugin`設定で実行対象から除外します。
+本リポジトリの標準設定に加え、k8sリポジトリのlocal_template・stg・prdのAWS設定にも同じ除外を追加してください。
 
 `patches/remove-elastic-transcoder-from-kms.patch`をビルド時に適用し、`kmsDefaultKeyUsage`からElastic TranscoderのAPI依存と評価処理だけを削除しています。
 EBS・RDS・S3などのKMSチェックは継続します。

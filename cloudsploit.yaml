@@ -13,6 +13,8 @@ ignorePlugin:
   - EC2/securityGroupsHasTags
   - EC2/multipleSubnets
   - CodeStar/codestarValidRepoProviders
+  - Elastic Transcoder/pipelineDataEncrypted
+  - Elastic Transcoder/jobOutputsEncrypted
 specificPluginSetting:
   ACM/acmCertificateExpiry:
     score: 6
