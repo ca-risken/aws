@@ -1,0 +1,127 @@
+package accessanalyzer
+
+import (
+	"context"
+	"maps"
+	"slices"
+
+	"github.com/ca-risken/aws/pkg/common"
+	"github.com/ca-risken/core/proto/finding"
+	"github.com/ca-risken/datasource-api/pkg/message"
+)
+
+const tagSensitiveData = "sensitive-data"
+
+var dlpContentTags = map[string]string{
+	"PII":          "pii",
+	"CREDENTIAL":   "credential",
+	"PAYMENT_CARD": "payment-card",
+	"CLIENT_DATA":  "client-data",
+	"OTHER":        "sensitive-other",
+}
+
+func (r *bucketDLPScan) findingTags() []string {
+	if r == nil {
+		return nil
+	}
+	tags := make(map[string]struct{})
+	for _, file := range r.SensitiveObjects {
+		if file.TestData == nil || *file.TestData {
+			continue
+		}
+		tags[tagSensitiveData] = struct{}{}
+		for _, contentType := range file.ContentType {
+			if tag := dlpContentTags[contentType]; tag != "" {
+				tags[tag] = struct{}{}
+			}
+		}
+	}
+	if len(tags) == 0 {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(tags))
+}
+
+// Remove only scanner-managed tags, using exact resource names and tag IDs.
+func (s *SqsHandler) removeStaleDLPFindingTags(ctx context.Context, projectID uint32, updates []*finding.FindingBatchForUpsert) error {
+	if len(updates) == 0 {
+		return nil
+	}
+	managedTags := append([]string{common.TagPublicFacing, tagSensitiveData}, slices.Sorted(maps.Values(dlpContentTags))...)
+	targets := make(map[string]*finding.FindingBatchForUpsert, len(updates))
+	resourceTags := make(map[string][]string)
+	for _, update := range updates {
+		targets[update.Finding.DataSourceId] = update
+		name := update.Finding.ResourceName
+		resourceTags[name] = append(resourceTags[name], tagNames(update.Tag)...)
+	}
+	stored, err := s.findingClient.BatchListFinding(ctx, &finding.BatchListFindingRequest{
+		ProjectId: projectID, DataSource: []string{message.AWSAccessAnalyzerDataSource},
+		ResourceName: slices.Sorted(maps.Keys(resourceTags)), Tag: managedTags,
+	})
+	if err != nil {
+		return err
+	}
+	var staleTags []*finding.FindingTag
+	staleResources := make(map[string]struct{})
+	for _, id := range stored.FindingId {
+		detail, err := s.findingClient.GetFinding(ctx, &finding.GetFindingRequest{ProjectId: projectID, FindingId: id})
+		if err != nil {
+			return err
+		}
+		current := detail.GetFinding()
+		update, ok := targets[current.GetDataSourceId()]
+		if !ok || current.GetResourceName() != update.Finding.ResourceName {
+			continue
+		}
+		tags, err := s.findingClient.ListFindingTag(ctx, &finding.ListFindingTagRequest{ProjectId: projectID, FindingId: id, Limit: 1000})
+		if err != nil {
+			return err
+		}
+		desired := tagNames(update.Tag)
+		for _, tag := range tags.Tag {
+			if slices.Contains(managedTags, tag.Tag) && !slices.Contains(desired, tag.Tag) {
+				staleTags = append(staleTags, tag)
+				if !slices.Contains(resourceTags[current.ResourceName], tag.Tag) {
+					staleResources[current.ResourceName] = struct{}{}
+				}
+			}
+		}
+	}
+	// Clear resource tags first so a failed request can be retried via the finding tags.
+	for name := range staleResources {
+		resource, err := s.findingClient.PutResource(ctx, &finding.PutResourceRequest{
+			ProjectId: projectID, Resource: &finding.ResourceForUpsert{ProjectId: projectID, ResourceName: name},
+		})
+		if err != nil {
+			return err
+		}
+		tags, err := s.findingClient.ListResourceTag(ctx, &finding.ListResourceTagRequest{
+			ProjectId: projectID, ResourceId: resource.Resource.ResourceId, Limit: 1000,
+		})
+		if err != nil {
+			return err
+		}
+		for _, tag := range tags.Tag {
+			if slices.Contains(managedTags, tag.Tag) && !slices.Contains(resourceTags[name], tag.Tag) {
+				if _, err := s.findingClient.UntagResource(ctx, &finding.UntagResourceRequest{ProjectId: projectID, ResourceTagId: tag.ResourceTagId}); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	for _, tag := range staleTags {
+		if _, err := s.findingClient.UntagFinding(ctx, &finding.UntagFindingRequest{ProjectId: projectID, FindingTagId: tag.FindingTagId}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func tagNames(tags []*finding.FindingTagForBatch) []string {
+	names := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		names = append(names, tag.Tag)
+	}
+	return names
+}
