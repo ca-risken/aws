@@ -1,10 +1,12 @@
 package accessanalyzer
 
 import (
+	"cmp"
 	"context"
+	json "encoding/json/v2"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -152,7 +154,8 @@ func (s *SqsHandler) updateStatusToError(ctx context.Context, scanStatus *awsCli
 }
 
 func (s *SqsHandler) putFindings(ctx context.Context, msg *message.AWSQueueMessage, findings []*finding.FindingForUpsert) error {
-	sort.Slice(findings, func(i, j int) bool { return findings[i].OriginalScore < findings[j].OriginalScore })
+	slices.SortFunc(findings, func(a, b *finding.FindingForUpsert) int { return cmp.Compare(a.OriginalScore, b.OriginalScore) })
+	var dlpFindings []*finding.FindingBatchForUpsert
 	for _, f := range findings {
 		// finding
 		resp, err := s.findingClient.PutFinding(ctx, &finding.PutFindingRequest{Finding: f})
@@ -175,18 +178,29 @@ func (s *SqsHandler) putFindings(ctx context.Context, msg *message.AWSQueueMessa
 				return err
 			}
 		}
-		public, err := isPublic(f.Data)
-		if err != nil {
+		var data AccessAnalyzerFinding
+		if err := json.Unmarshal([]byte(f.Data), &data); err != nil {
 			return err
 		}
-		if public {
+		var dlpTags []*finding.FindingTagForBatch
+		if aws.ToBool(data.IsPublic) {
 			if err := s.tagFinding(ctx, common.TagPublicFacing, resp.Finding.FindingId, resp.Finding.ProjectId); err != nil {
 				return err
 			}
-		} else {
+			dlpTags = append(dlpTags, &finding.FindingTagForBatch{Tag: common.TagPublicFacing})
+			for _, tag := range data.DlpScan.findingTags() {
+				if err := s.tagFinding(ctx, tag, resp.Finding.FindingId, resp.Finding.ProjectId); err != nil {
+					return err
+				}
+				dlpTags = append(dlpTags, &finding.FindingTagForBatch{Tag: tag})
+			}
+		} else if awsServiceType != common.TagS3 {
 			if err := s.untagResource(ctx, common.TagPublicFacing, resp.Finding.ResourceName, resp.Finding.ProjectId); err != nil {
 				return err
 			}
+		}
+		if awsServiceType == common.TagS3 {
+			dlpFindings = append(dlpFindings, &finding.FindingBatchForUpsert{Finding: f, Tag: dlpTags})
 		}
 		// recommend
 		if err := s.putRecommend(ctx, resp.Finding.ProjectId, resp.Finding.FindingId, awsServiceType); err != nil {
@@ -194,7 +208,7 @@ func (s *SqsHandler) putFindings(ctx context.Context, msg *message.AWSQueueMessa
 		}
 		s.logger.Debugf(ctx, "Success to PutFinding, finding_id=%d", resp.Finding.FindingId)
 	}
-	return nil
+	return s.removeStaleDLPFindingTags(ctx, msg.ProjectID, dlpFindings)
 }
 
 func (s *SqsHandler) tagFinding(ctx context.Context, tag string, findingID uint64, projectID uint32) error {

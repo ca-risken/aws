@@ -282,19 +282,6 @@ func (a *accessAnalyzerClient) listFindings(ctx context.Context, accountID strin
 	return &findings, nil
 }
 
-type accessAnalyzerAPIResponse struct {
-	IsPublic bool `json:"IsPublic"`
-}
-
-func isPublic(data string) (bool, error) {
-	var res accessAnalyzerAPIResponse
-	err := json.Unmarshal([]byte(data), &res)
-	if err != nil {
-		return false, err
-	}
-	return res.IsPublic, nil
-}
-
 func (a *accessAnalyzerClient) analyzeCondition(ctx context.Context, finding types.FindingSummary) (map[string]string, error) {
 	if a.SNS == nil || a.SQS == nil {
 		return nil, nil
