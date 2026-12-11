@@ -162,14 +162,14 @@ func TestRemoveStaleDLPFindingTags(t *testing.T) {
 			client.On("GetFinding", mock.Anything, &finding.GetFindingRequest{ProjectId: 1, FindingId: 1}).Return(&finding.GetFindingResponse{Finding: &finding.Finding{DataSourceId: "current", ResourceName: "bucket"}}, nil).Once()
 			// The search API can return partial resource-name matches; leave these untouched.
 			client.On("GetFinding", mock.Anything, &finding.GetFindingRequest{ProjectId: 1, FindingId: 2}).Return(&finding.GetFindingResponse{Finding: &finding.Finding{DataSourceId: "current", ResourceName: "bucket-other"}}, nil).Once()
-			client.On("ListFindingTag", mock.Anything, &finding.ListFindingTagRequest{ProjectId: 1, FindingId: 1, Limit: 1000}).Return(&finding.ListFindingTagResponse{Tag: []*finding.FindingTag{
+			client.On("ListFindingTag", mock.Anything, &finding.ListFindingTagRequest{ProjectId: 1, FindingId: 1, Limit: 200}).Return(&finding.ListFindingTagResponse{Tag: []*finding.FindingTag{
 				{FindingTagId: 11, Tag: "pii"}, {FindingTagId: 12, Tag: "credential"}, {FindingTagId: 13, Tag: "sensitive-data"},
 				{FindingTagId: 14, Tag: "manual-tag"}, {FindingTagId: 15, Tag: "public-facing"},
 			}}, nil).Once()
 			var gotResource []uint64
 			if len(tt.wantResource) > 0 {
 				client.On("PutResource", mock.Anything, &finding.PutResourceRequest{ProjectId: 1, Resource: &finding.ResourceForUpsert{ProjectId: 1, ResourceName: "bucket"}}).Return(&finding.PutResourceResponse{Resource: &finding.Resource{ResourceId: 10}}, nil).Once()
-				client.On("ListResourceTag", mock.Anything, &finding.ListResourceTagRequest{ProjectId: 1, ResourceId: 10, Limit: 1000}).Return(&finding.ListResourceTagResponse{Tag: []*finding.ResourceTag{
+				client.On("ListResourceTag", mock.Anything, &finding.ListResourceTagRequest{ProjectId: 1, ResourceId: 10, Limit: 200}).Return(&finding.ListResourceTagResponse{Tag: []*finding.ResourceTag{
 					{ResourceTagId: 101, Tag: "pii"}, {ResourceTagId: 102, Tag: "credential"}, {ResourceTagId: 103, Tag: "sensitive-data"},
 					{ResourceTagId: 104, Tag: "manual-tag"}, {ResourceTagId: 105, Tag: "public-facing"},
 				}}, nil).Once()

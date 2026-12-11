@@ -10,7 +10,10 @@ import (
 	"github.com/ca-risken/datasource-api/pkg/message"
 )
 
-const tagSensitiveData = "sensitive-data"
+const (
+	tagSensitiveData = "sensitive-data"
+	dlpTagPageSize   = 200
+)
 
 var dlpContentTags = map[string]string{
 	"PII":          "pii",
@@ -74,12 +77,12 @@ func (s *SqsHandler) removeStaleDLPFindingTags(ctx context.Context, projectID ui
 		if !ok || current.GetResourceName() != update.Finding.ResourceName {
 			continue
 		}
-		tags, err := s.findingClient.ListFindingTag(ctx, &finding.ListFindingTagRequest{ProjectId: projectID, FindingId: id, Limit: 1000})
+		tags, err := s.listFindingTags(ctx, projectID, id)
 		if err != nil {
 			return err
 		}
 		desired := tagNames(update.Tag)
-		for _, tag := range tags.Tag {
+		for _, tag := range tags {
 			if slices.Contains(managedTags, tag.Tag) && !slices.Contains(desired, tag.Tag) {
 				staleTags = append(staleTags, tag)
 				if !slices.Contains(resourceTags[current.ResourceName], tag.Tag) {
@@ -96,13 +99,11 @@ func (s *SqsHandler) removeStaleDLPFindingTags(ctx context.Context, projectID ui
 		if err != nil {
 			return err
 		}
-		tags, err := s.findingClient.ListResourceTag(ctx, &finding.ListResourceTagRequest{
-			ProjectId: projectID, ResourceId: resource.Resource.ResourceId, Limit: 1000,
-		})
+		tags, err := s.listResourceTags(ctx, projectID, resource.Resource.ResourceId)
 		if err != nil {
 			return err
 		}
-		for _, tag := range tags.Tag {
+		for _, tag := range tags {
 			if slices.Contains(managedTags, tag.Tag) && !slices.Contains(resourceTags[name], tag.Tag) {
 				if _, err := s.findingClient.UntagResource(ctx, &finding.UntagResourceRequest{ProjectId: projectID, ResourceTagId: tag.ResourceTagId}); err != nil {
 					return err
@@ -116,6 +117,38 @@ func (s *SqsHandler) removeStaleDLPFindingTags(ctx context.Context, projectID ui
 		}
 	}
 	return nil
+}
+
+func (s *SqsHandler) listFindingTags(ctx context.Context, projectID uint32, findingID uint64) ([]*finding.FindingTag, error) {
+	var tags []*finding.FindingTag
+	for offset := int32(0); ; offset += dlpTagPageSize {
+		page, err := s.findingClient.ListFindingTag(ctx, &finding.ListFindingTagRequest{
+			ProjectId: projectID, FindingId: findingID, Offset: offset, Limit: dlpTagPageSize,
+		})
+		if err != nil {
+			return nil, err
+		}
+		tags = append(tags, page.Tag...)
+		if len(page.Tag) < dlpTagPageSize {
+			return tags, nil
+		}
+	}
+}
+
+func (s *SqsHandler) listResourceTags(ctx context.Context, projectID uint32, resourceID uint64) ([]*finding.ResourceTag, error) {
+	var tags []*finding.ResourceTag
+	for offset := int32(0); ; offset += dlpTagPageSize {
+		page, err := s.findingClient.ListResourceTag(ctx, &finding.ListResourceTagRequest{
+			ProjectId: projectID, ResourceId: resourceID, Offset: offset, Limit: dlpTagPageSize,
+		})
+		if err != nil {
+			return nil, err
+		}
+		tags = append(tags, page.Tag...)
+		if len(page.Tag) < dlpTagPageSize {
+			return tags, nil
+		}
+	}
 }
 
 func tagNames(tags []*finding.FindingTagForBatch) []string {
