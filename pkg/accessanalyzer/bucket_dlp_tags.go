@@ -67,7 +67,8 @@ func (s *SqsHandler) removeStaleDLPFindingTags(ctx context.Context, projectID ui
 	}
 	var staleTags []*finding.FindingTag
 	staleResources := make(map[string]struct{})
-	for _, id := range stored.FindingId {
+	slices.Sort(stored.FindingId)
+	for _, id := range slices.Compact(stored.FindingId) {
 		detail, err := s.findingClient.GetFinding(ctx, &finding.GetFindingRequest{ProjectId: projectID, FindingId: id})
 		if err != nil {
 			return err

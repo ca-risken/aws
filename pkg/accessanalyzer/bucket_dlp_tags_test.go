@@ -158,7 +158,7 @@ func TestRemoveStaleDLPFindingTags(t *testing.T) {
 			}
 			client.On("BatchListFinding", mock.Anything, mock.MatchedBy(func(req *finding.BatchListFindingRequest) bool {
 				return req.ProjectId == 1 && cmp.Diff([]string{"bucket"}, req.ResourceName) == ""
-			})).Return(&finding.BatchListFindingResponse{FindingId: []uint64{1, 2}}, nil).Once()
+			})).Return(&finding.BatchListFindingResponse{FindingId: []uint64{2, 1, 2, 1, 1}}, nil).Once()
 			client.On("GetFinding", mock.Anything, &finding.GetFindingRequest{ProjectId: 1, FindingId: 1}).Return(&finding.GetFindingResponse{Finding: &finding.Finding{DataSourceId: "current", ResourceName: "bucket"}}, nil).Once()
 			// The search API can return partial resource-name matches; leave these untouched.
 			client.On("GetFinding", mock.Anything, &finding.GetFindingRequest{ProjectId: 1, FindingId: 2}).Return(&finding.GetFindingResponse{Finding: &finding.Finding{DataSourceId: "current", ResourceName: "bucket-other"}}, nil).Once()
