@@ -1,13 +1,17 @@
-FROM golang:1.24 AS builder
+FROM golang:1.27.3 AS builder
 WORKDIR /go/src/github.com/ca-risken/aws/
 COPY go.mod .
 COPY go.sum .
 RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -o /go/bin/portscan cmd/portscan/main.go
+RUN CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -o /go/bin/configure-nmap github.com/ca-risken/common/pkg/portscan/cmd/configure-nmap
 
 FROM public.ecr.aws/risken/base/risken-base:v0.0.1
-RUN apk add --no-cache nmap nmap-scripts
+COPY --from=builder /go/bin/configure-nmap /tmp/configure-nmap
+RUN apk add --no-cache nmap nmap-scripts \
+    && /tmp/configure-nmap /usr/share/nmap \
+    && rm /tmp/configure-nmap
 COPY --from=builder /go/bin/portscan /usr/local/portscan/bin/
 ENV DEBUG= \
     PROFILE_EXPORTER= \
