@@ -4,85 +4,126 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awssqs "github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
 	"github.com/ca-risken/common/pkg/logging"
+	commonsqs "github.com/ca-risken/common/pkg/sqs"
 	"github.com/ca-risken/core/proto/ai"
 	coreaimocks "github.com/ca-risken/core/proto/ai/mocks"
 	"github.com/stretchr/testify/mock"
 )
 
-type mockProcessor struct {
-	called    bool
-	requestID string
-	msg       *QueueMessage
-	err       error
-}
+type processorFunc func(context.Context, *QueueMessage, string) error
 
-func (m *mockProcessor) Process(ctx context.Context, msg *QueueMessage, requestID string) error {
-	m.called = true
-	m.requestID = requestID
-	m.msg = msg
-	return m.err
+func (f processorFunc) Process(ctx context.Context, msg *QueueMessage, requestID string) error {
+	return f(ctx, msg, requestID)
 }
 
 func TestHandleMessage(t *testing.T) {
+	const body = `{"remediation_proposal_id":1001,"finding_id":2001,"project_id":1001,"assume_role_arn":"arn:aws:iam::123456789012:role/test","external_id":"external"}`
 	errProcess := errors.New("process error")
+	errPermanent := commonsqs.WrapNonRetryable(errProcess)
+	errUpdate := errors.New("update error")
 	cases := []struct {
-		name              string
-		body              string
-		processorErr      error
-		wantProcessorCall bool
-		wantErr           bool
+		name        string
+		body        string
+		attemptErrs []error
+		updateErr   error
+		timeout     bool
+		cancel      bool
+		wantStatus  string
+		wantElapsed time.Duration
+		wantErr     error
 	}{
+		{name: "success", body: body, attemptErrs: []error{nil}, wantStatus: remediationProposalStatusSucceeded},
+		{name: "invalid message", body: `{"remediation_proposal_id":1001}`},
 		{
-			name:              "OK",
-			body:              `{"remediation_proposal_id":1001,"finding_id":2001,"project_id":1001,"assume_role_arn":"arn:aws:iam::123456789012:role/test","external_id":"external"}`,
-			wantProcessorCall: true,
+			name: "retry then succeed", body: body, attemptErrs: []error{errProcess, nil},
+			wantStatus: remediationProposalStatusSucceeded, wantElapsed: time.Second,
 		},
 		{
-			name:    "NG invalid message",
-			body:    `{"remediation_proposal_id":1001}`,
-			wantErr: true,
+			name: "retry attempts exhausted", body: body, attemptErrs: []error{errProcess, errProcess, errProcess},
+			wantStatus: remediationProposalStatusFailed, wantElapsed: 3 * time.Second,
 		},
 		{
-			name:              "NG processor error",
-			body:              `{"remediation_proposal_id":1001,"finding_id":2001,"project_id":1001,"assume_role_arn":"arn:aws:iam::123456789012:role/test","external_id":"external"}`,
-			processorErr:      errProcess,
-			wantProcessorCall: true,
-			wantErr:           true,
+			name: "permanent failure", body: body, attemptErrs: []error{errPermanent},
+			wantStatus: remediationProposalStatusFailed,
+		},
+		{
+			name: "processing budget exhausted", body: body, attemptErrs: []error{context.DeadlineExceeded},
+			timeout: true, wantStatus: remediationProposalStatusFailed, wantElapsed: 150 * time.Second,
+		},
+		{
+			name: "worker cancellation keeps message", body: body, attemptErrs: []error{errProcess},
+			cancel: true, wantErr: context.Canceled,
+		},
+		{
+			name: "status update failure keeps message", body: body, attemptErrs: []error{errPermanent},
+			wantStatus: remediationProposalStatusFailed, updateErr: errUpdate, wantErr: errUpdate,
 		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			processor := &mockProcessor{err: c.processorErr}
-			aiClient := coreaimocks.NewAIServiceClient(t)
-			status := remediationProposalStatusSucceeded
-			statusDetail := ""
-			if c.processorErr != nil {
-				status = remediationProposalStatusFailed
-				statusDetail = "failed to generate remediation proposal"
-			}
-			if c.wantProcessorCall {
-				aiClient.On("UpdateRemediationProposalStatus", mock.Anything, mock.MatchedBy(func(req *ai.UpdateRemediationProposalStatusRequest) bool {
-					return req.ProjectId == 1001 && req.RemediationProposalId == 1001 && req.Status == status && req.StatusDetail == statusDetail
-				})).Return(&ai.UpdateRemediationProposalStatusResponse{}, nil).Once()
-			}
-			handler := NewSqsHandler(logging.NewLogger(), processor, aiClient)
-			err := handler.HandleMessage(context.Background(), &types.Message{Body: aws.String(c.body)})
-			if err != nil && !c.wantErr {
-				t.Fatalf("unexpected error: %+v", err)
-			}
-			if err == nil && c.wantErr {
-				t.Fatal("expected error but got nil")
-			}
-			if processor.called != c.wantProcessorCall {
-				t.Fatalf("unexpected processor call: want=%t, got=%t", c.wantProcessorCall, processor.called)
-			}
-			if c.wantProcessorCall && processor.msg.RemediationProposalID != 1001 {
-				t.Fatalf("unexpected remediation_proposal_id: got=%d", processor.msg.RemediationProposalID)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				attempts := 0
+				processor := processorFunc(func(ctx context.Context, msg *QueueMessage, _ string) error {
+					if msg.RemediationProposalID != 1001 {
+						t.Fatalf("unexpected proposal ID: %d", msg.RemediationProposalID)
+					}
+					if attempts >= len(c.attemptErrs) {
+						t.Fatal("unexpected processor attempt")
+					}
+					err := c.attemptErrs[attempts]
+					attempts++
+					if c.timeout {
+						<-ctx.Done()
+						return ctx.Err()
+					}
+					if c.cancel {
+						cancel()
+					}
+					return err
+				})
+				aiClient := coreaimocks.NewAIServiceClient(t)
+				if c.wantStatus != "" {
+					aiClient.On("UpdateRemediationProposalStatus", mock.MatchedBy(func(ctx context.Context) bool {
+						return ctx.Err() == nil
+					}), mock.MatchedBy(func(req *ai.UpdateRemediationProposalStatusRequest) bool {
+						detail := ""
+						if c.wantStatus == remediationProposalStatusFailed {
+							detail = "failed to generate remediation proposal"
+						}
+						return attempts == len(c.attemptErrs) && req.ProjectId == 1001 &&
+							req.RemediationProposalId == 1001 && req.Status == c.wantStatus && req.StatusDetail == detail
+					})).Return(&ai.UpdateRemediationProposalStatusResponse{}, c.updateErr).Once()
+				}
+				queue := &mockQueueClient{receiveResp: &awssqs.ReceiveMessageOutput{
+					Messages: []types.Message{{Body: aws.String(c.body), ReceiptHandle: aws.String("receipt")}},
+				}}
+				logger := logging.NewLogger()
+				handler := NewSqsHandler(logger, processor, aiClient)
+				runner := NewRunner(queue, "https://example.com/queue", 20, commonsqs.RetryableErrorHandler(handler), logger)
+				started := time.Now()
+				processed, err := runner.RunOnce(ctx)
+				if !processed || !errors.Is(err, c.wantErr) {
+					t.Fatalf("RunOnce() = (%t, %v), want (true, %v)", processed, err, c.wantErr)
+				}
+				if queue.deleted != (c.wantErr == nil) {
+					t.Fatalf("message deleted = %t, want %t", queue.deleted, c.wantErr == nil)
+				}
+				if attempts != len(c.attemptErrs) {
+					t.Fatalf("attempts = %d, want %d", attempts, len(c.attemptErrs))
+				}
+				if elapsed := time.Since(started); elapsed != c.wantElapsed {
+					t.Fatalf("elapsed = %s, want %s", elapsed, c.wantElapsed)
+				}
+			})
 		})
 	}
 }

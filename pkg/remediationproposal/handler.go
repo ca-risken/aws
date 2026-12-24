@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
@@ -17,6 +18,10 @@ import (
 const (
 	remediationProposalStatusFailed    = "FAILED"
 	remediationProposalStatusSucceeded = "SUCCEEDED"
+	proposalProcessingTimeout          = 150 * time.Second
+	proposalStatusUpdateTimeout        = 10 * time.Second
+	proposalMaxAttempts                = 3
+	proposalRetryDelay                 = time.Second
 )
 
 type remediationProposalUpdater interface {
@@ -68,17 +73,46 @@ func (s *SqsHandler) HandleMessage(ctx context.Context, sqsMsg *types.Message) e
 	}
 
 	s.logger.Infof(ctx, "start remediation proposal, RequestID=%s", requestID)
-	if err := s.processor.Process(ctx, msg, requestID); err != nil {
+	err = s.processWithRetry(ctx, msg, requestID)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
 		if statusErr := s.updateRemediationProposalStatus(ctx, msg, remediationProposalStatusFailed, remediationProposalStatusDetail(err)); statusErr != nil {
 			return fmt.Errorf("failed to update remediation proposal status: process_err=%v: %w", err, statusErr)
 		}
-		return err
+		return mimosasqs.WrapNonRetryable(err)
 	}
 	if err := s.updateRemediationProposalStatus(ctx, msg, remediationProposalStatusSucceeded, ""); err != nil {
 		return err
 	}
 	s.logger.Infof(ctx, "end remediation proposal, RequestID=%s", requestID)
 	return nil
+}
+
+func (s *SqsHandler) processWithRetry(ctx context.Context, msg *QueueMessage, requestID string) error {
+	ctx, cancel := context.WithTimeout(ctx, proposalProcessingTimeout)
+	defer cancel()
+
+	for attempt := 1; ; attempt++ {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		err := s.processor.Process(ctx, msg, requestID)
+		var nonRetryable mimosasqs.NonRetryableError
+		if err == nil || errors.As(err, &nonRetryable) || attempt == proposalMaxAttempts {
+			return err
+		}
+
+		s.logger.Warnf(ctx, "Retrying remediation proposal: remediation_proposal_id=%d, attempt=%d", msg.RemediationProposalID, attempt+1)
+		timer := time.NewTimer(time.Duration(attempt) * proposalRetryDelay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
 }
 
 func remediationProposalStatusDetail(err error) string {
@@ -103,6 +137,8 @@ func (s *SqsHandler) updateRemediationProposalStatus(ctx context.Context, msg *Q
 	if s.ai == nil {
 		return errors.New("remediation proposal AI client is required")
 	}
+	ctx, cancel := context.WithTimeout(ctx, proposalStatusUpdateTimeout)
+	defer cancel()
 	if _, err := s.ai.UpdateRemediationProposalStatus(ctx, &ai.UpdateRemediationProposalStatusRequest{
 		ProjectId:             msg.ProjectID,
 		RemediationProposalId: msg.RemediationProposalID,
