@@ -3,6 +3,7 @@ package remediationproposal
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -11,6 +12,8 @@ import (
 	"github.com/ca-risken/common/pkg/logging"
 	commonsqs "github.com/ca-risken/common/pkg/sqs"
 )
+
+const proposalDeleteTimeout = 10 * time.Second
 
 type QueueClient interface {
 	ReceiveMessage(ctx context.Context, params *awssqs.ReceiveMessageInput, optFns ...func(*awssqs.Options)) (*awssqs.ReceiveMessageOutput, error)
@@ -86,6 +89,8 @@ func (r *Runner) handleMessage(ctx context.Context, msg *types.Message) error {
 	if err := r.handler.HandleMessage(ctx, msg); err != nil {
 		return err
 	}
+	ctx, cancel := context.WithTimeout(ctx, proposalDeleteTimeout)
+	defer cancel()
 	if _, err := r.client.DeleteMessage(ctx, &awssqs.DeleteMessageInput{
 		QueueUrl:      aws.String(r.queueURL),
 		ReceiptHandle: msg.ReceiptHandle,
